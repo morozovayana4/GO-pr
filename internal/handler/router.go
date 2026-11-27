@@ -12,6 +12,7 @@ import (
 	"example.com/order-service/internal/order"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	httpSwagger "github.com/swaggo/http-swagger/v2"
 )
 
 type OrderService interface {
@@ -34,7 +35,7 @@ func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
 	router.Use(middleware.RequestID)
 	router.Use(requestLoggingMiddleware(logger))
 	router.Use(recoveryMiddleware(logger))
-
+	router.Get("/swagger/*", httpSwagger.Handler())
 	router.Get("/health", h.health)
 	router.Route("/api/v1/orders", func(r chi.Router) {
 		r.Post("/", h.createOrder)
@@ -47,10 +48,24 @@ func NewRouter(service OrderService, logger *slog.Logger) http.Handler {
 	return router
 }
 
+// health
+// @Summary Check service availability
+// @Produce json
+// @Success 200 {object} object{status=string} "Service is available"
+// @Router /health [get]
 func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// createOrder
+// @Summary Create an order
+// @Accept json
+// @Produce json
+// @Param input body order.CreateOrderInput true "Order items"
+// @Success 201 {object} order.Order "Order created"
+// @Failure 400 {object} errorResponse "Invalid JSON or order data"
+// @Failure 500 {object} errorResponse "Internal server error"
+// @Router /api/v1/orders [post]
 func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	var input order.CreateOrderInput
 	if !readJSON(w, r, &input) {
@@ -64,6 +79,12 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, created)
 }
 
+// listOrders
+// @Summary List orders
+// @Produce json
+// @Success 200 {array} order.Order "List of orders"
+// @Failure 500 {object} errorResponse "Internal server error"
+// @Router /api/v1/orders [get]
 func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	orders, err := h.service.List(r.Context())
 	if err != nil {
@@ -73,6 +94,15 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orders)
 }
 
+// getOrder
+// @Summary Get an order by ID
+// @Produce json
+// @Param id path int true "Order ID"
+// @Success 200 {object} order.Order "Order details"
+// @Failure 400 {object} errorResponse "Invalid order ID"
+// @Failure 404 {object} errorResponse "Order not found"
+// @Failure 500 {object} errorResponse "Internal server error"
+// @Router /api/v1/orders/{id} [get]
 func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
 	if !ok {
@@ -85,6 +115,19 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, value)
 }
+
+// updateStatus
+// @Summary Update an order's status
+// @Accept json
+// @Produce json
+// @Param id path int true "Order ID"
+// @Param input body order.UpdateStatusInput true "New status"
+// @Success 200 {object} order.Order "Order updated"
+// @Failure 400 {object} errorResponse "Invalid order ID, JSON, or status"
+// @Failure 404 {object} errorResponse "Order not found"
+// @Failure 409 {object} errorResponse "Status transition is not allowed"
+// @Failure 500 {object} errorResponse "Internal server error"
+// @Router /api/v1/orders/{id}/status [patch]
 
 func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
@@ -103,6 +146,15 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+// getHistory
+// @Summary Get an order's status history
+// @Produce json
+// @Param id path int true "Order ID"
+// @Success 200 {array} order.StatusChange "Status history"
+// @Failure 400 {object} errorResponse "Invalid order ID"
+// @Failure 404 {object} errorResponse "Order not found"
+// @Failure 500 {object} errorResponse "Internal server error"
+// @Router /api/v1/orders/{id}/history [get]
 func (h *Handler) getHistory(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
 	if !ok {
