@@ -128,7 +128,6 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 // @Failure 409 {object} errorResponse "Status transition is not allowed"
 // @Failure 500 {object} errorResponse "Internal server error"
 // @Router /api/v1/orders/{id}/status [patch]
-
 func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 	id, ok := readOrderID(w, r)
 	if !ok {
