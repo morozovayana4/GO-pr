@@ -67,28 +67,24 @@ func (s *OrderService) List(ctx context.Context) ([]order.Order, error) {
 }
 
 func (s *OrderService) UpdateStatus(ctx context.Context, id int64, status order.Status) (order.Order, error) {
-	// TODO: validate the requested transition, update current status and history,
-	// then persist the changed order.
 	if !slices.Contains(knownStatuses, status) {
 		return order.Order{}, order.ErrInvalidStatus
 	}
-	value, err := s.repository.GetByID(ctx, id)
-	if err != nil {
-		return order.Order{}, err
-	}
-	fromNew := value.Status == order.StatusNew &&
-		(status == order.StatusProcessing || status == order.StatusCancelled)
-	fromProcessing := value.Status == order.StatusProcessing &&
-		(status == order.StatusCompleted || status == order.StatusCancelled)
-	if !fromNew && !fromProcessing {
-		return order.Order{}, order.ErrInvalidStatusTransition
-	}
-	value.Status = status
-	value.History = append(value.History, order.StatusChange{
-		Status:    status,
-		ChangedAt: time.Now().UTC(),
+	return s.repository.Update(ctx, id, func(value *order.Order) error {
+		fromNew := value.Status == order.StatusNew &&
+			(status == order.StatusProcessing || status == order.StatusCancelled)
+		fromProcessing := value.Status == order.StatusProcessing &&
+			(status == order.StatusCompleted || status == order.StatusCancelled)
+		if !fromNew && !fromProcessing {
+			return order.ErrInvalidStatusTransition
+		}
+		value.Status = status
+		value.History = append(value.History, order.StatusChange{
+			Status:    status,
+			ChangedAt: time.Now().UTC(),
+		})
+		return nil
 	})
-	return s.repository.Update(ctx, value)
 }
 
 func (s *OrderService) History(ctx context.Context, id int64) ([]order.StatusChange, error) {

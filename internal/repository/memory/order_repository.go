@@ -2,11 +2,13 @@ package memory
 
 import (
 	"context"
+	"sync"
 
 	"example.com/order-service/internal/order"
 )
 
 type OrderRepository struct {
+	mu     sync.RWMutex
 	items  []order.Order
 	nextID int64
 }
@@ -19,7 +21,9 @@ func NewOrderRepository() *OrderRepository {
 }
 
 func (r *OrderRepository) Create(_ context.Context, value order.Order) (order.Order, error) {
-	// TODO: assign an ID and store the order.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	value.ID = r.nextID
 	r.nextID++
 	r.items = append(r.items, cloneOrder(value))
@@ -27,7 +31,9 @@ func (r *OrderRepository) Create(_ context.Context, value order.Order) (order.Or
 }
 
 func (r *OrderRepository) GetByID(_ context.Context, id int64) (order.Order, error) {
-	// TODO: return ErrOrderNotFound when the order does not exist.
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	for _, stored := range r.items {
 		if stored.ID == id {
 			return cloneOrder(stored), nil
@@ -37,7 +43,9 @@ func (r *OrderRepository) GetByID(_ context.Context, id int64) (order.Order, err
 }
 
 func (r *OrderRepository) List(_ context.Context) ([]order.Order, error) {
-	// TODO: return all stored orders in creation order without exposing mutable internal state.
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	result := make([]order.Order, len(r.items))
 	for i, stored := range r.items {
 		result[i] = cloneOrder(stored)
@@ -46,13 +54,21 @@ func (r *OrderRepository) List(_ context.Context) ([]order.Order, error) {
 	return result, nil
 }
 
-func (r *OrderRepository) Update(_ context.Context, value order.Order) (order.Order, error) {
-	// TODO: replace an existing order or return ErrOrderNotFound.
+func (r *OrderRepository) Update(_ context.Context, id int64, change func(*order.Order) error) (order.Order, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	for i, stored := range r.items {
-		if stored.ID == value.ID {
-			r.items[i] = cloneOrder(value)
-			return value, nil
+		if stored.ID != id {
+			continue
 		}
+		value := cloneOrder(stored)
+		if err := change(&value); err != nil {
+			return order.Order{}, err
+		}
+		value.ID = id
+		r.items[i] = cloneOrder(value)
+		return value, nil
 	}
 
 	return order.Order{}, order.ErrOrderNotFound

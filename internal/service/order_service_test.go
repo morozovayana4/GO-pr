@@ -215,10 +215,16 @@ func (r fakeRepository) List(_ context.Context) ([]order.Order, error) {
 	return result, nil
 }
 
-func (r fakeRepository) Update(_ context.Context, value order.Order) (order.Order, error) {
-	if _, exists := r[value.ID]; !exists {
-		return order.Order{}, order.ErrOrderNotFound
+func (r fakeRepository) Update(ctx context.Context, id int64, change func(*order.Order) error) (order.Order, error) {
+	value, err := r.GetByID(ctx, id)
+	if err != nil {
+		return order.Order{}, err
 	}
-	r[value.ID] = value
+	value.Items = slices.Clone(value.Items)
+	if err := change(&value); err != nil {
+		return order.Order{}, err
+	}
+	value.ID = id
+	r[id] = value
 	return value, nil
 }
