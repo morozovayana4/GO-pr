@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,10 +24,100 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	migrationUp   = "../../../migrations/000001_create_orders.up.sql"
+	migrationDown = "../../../migrations/000001_create_orders.down.sql"
+)
+
+func TestPostgresMigrations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db := openTestDB(t, ctx)
+	repo := postgres.NewOrderRepository(db)
+	orders := service.NewOrderService(repo)
+
+	requireTableCount(t, ctx, db, 0)
+	applyMigration(t, ctx, db, migrationUp)
+	requireTableCount(t, ctx, db, 3)
+	created, err := orders.Create(ctx, order.CreateOrderInput{Items: []order.Item{{Name: "Pen", Quantity: 1, Price: 100}}})
+	require.NoError(t, err)
+
+	applyMigration(t, ctx, db, migrationUp)
+	requireTableCount(t, ctx, db, 3)
+	stored, err := repo.GetByID(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, created.Items, stored.Items)
+	require.Len(t, stored.History, 1)
+
+	applyMigration(t, ctx, db, migrationDown)
+	requireTableCount(t, ctx, db, 0)
+	applyMigration(t, ctx, db, migrationUp)
+	requireTableCount(t, ctx, db, 3)
+	listed, err := repo.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, listed)
+}
+
+func TestPostgresOrderAPI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db := openTestDB(t, ctx)
+	applyMigration(t, ctx, db, migrationUp)
+	repo := postgres.NewOrderRepository(db)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := handler.NewRouter(service.NewOrderService(repo), logger)
+	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.Equal(t, "application/json", response.Header().Get("Content-Type"))
+		return response
+	}
+
+	const ordersPath = "/api/v1/orders"
+	health := request(http.MethodGet, "/health", "", http.StatusOK)
+	require.JSONEq(t, `{"status":"ok"}`, health.Body.String())
+	request(http.MethodPost, ordersPath, `{`, http.StatusBadRequest)
+	created := request(http.MethodPost, ordersPath, `{"items":[{"name":"Pen","quantity":2,"price":150}]}`, http.StatusCreated)
+	var value order.Order
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &value))
+	require.Positive(t, value.ID)
+	require.Equal(t, order.StatusNew, value.Status)
+	require.Equal(t, int64(300), value.TotalPrice)
+	require.Equal(t, []order.Item{{Name: "Pen", Quantity: 2, Price: 150}}, value.Items)
+
+	path := fmt.Sprintf("%s/%d", ordersPath, value.ID)
+	listed := request(http.MethodGet, ordersPath, "", http.StatusOK)
+	require.JSONEq(t, "["+created.Body.String()+"]", listed.Body.String())
+	loaded := request(http.MethodGet, path, "", http.StatusOK)
+	require.JSONEq(t, created.Body.String(), loaded.Body.String())
+	request(http.MethodGet, fmt.Sprintf("%s/%d", ordersPath, value.ID+1), "", http.StatusNotFound)
+
+	const processing = `{"status":"processing"}`
+	updated := request(http.MethodPatch, path+"/status", processing, http.StatusOK)
+	var after order.Order
+	require.NoError(t, json.Unmarshal(updated.Body.Bytes(), &after))
+	value.Status = order.StatusProcessing
+	require.Equal(t, value, after)
+	request(http.MethodPatch, path+"/status", processing, http.StatusConflict)
+	history := request(http.MethodGet, path+"/history", "", http.StatusOK)
+	var changes []order.StatusChange
+	require.NoError(t, json.Unmarshal(history.Body.Bytes(), &changes))
+	require.Len(t, changes, 2)
+	require.Equal(t, order.StatusNew, changes[0].Status)
+	require.Equal(t, order.StatusProcessing, changes[1].Status)
+	require.Equal(t, value.CreatedAt, changes[0].ChangedAt)
+	require.False(t, changes[1].ChangedAt.Before(changes[0].ChangedAt))
+}
+
 func TestPostgresOrderTransactions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	db := openTestDB(t, ctx)
+	applyMigration(t, ctx, db, migrationUp)
 	repo := postgres.NewOrderRepository(db)
 	orders := service.NewOrderService(repo)
 	input := order.CreateOrderInput{Items: []order.Item{{Name: "Pen", Quantity: 2, Price: 150}}}
@@ -134,9 +225,6 @@ func openTestDB(t *testing.T, ctx context.Context) *sql.DB {
 	if err != nil || (connectionURL.Scheme != "postgres" && connectionURL.Scheme != "postgresql") {
 		t.Fatal("TEST_DATABASE_URL must be a PostgreSQL URL")
 	}
-	migration, err := os.ReadFile("../../../migrations/000001_create_orders.up.sql")
-	require.NoError(t, err)
-
 	var suffix [8]byte
 	_, err = rand.Read(suffix[:])
 	require.NoError(t, err)
@@ -164,7 +252,21 @@ func openTestDB(t *testing.T, ctx context.Context) *sql.DB {
 	var currentSchema string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&currentSchema))
 	require.Equal(t, schema, currentSchema)
+	return db
+}
+
+func applyMigration(t *testing.T, ctx context.Context, db *sql.DB, file string) {
+	t.Helper()
+	migration, err := os.ReadFile(file)
+	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, string(migration))
 	require.NoError(t, err)
-	return db
+}
+
+func requireTableCount(t *testing.T, ctx context.Context, db *sql.DB, want int) {
+	t.Helper()
+	var count int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&count)
+	require.NoError(t, err)
+	require.Equal(t, want, count)
 }

@@ -226,7 +226,7 @@ psql $env:DATABASE_URL -v ON_ERROR_STOP=1 -f migrations/000001_create_orders.up.
 go run ./cmd/api
 ```
 
-Приложение читает настройки из окружения процесса. При `Ctrl+C` или `SIGTERM` сервер прекращает принимать новые соединения и даёт начатым запросам до 10 секунд на завершение.
+Приложение читает настройки из окружения процесса. При `Ctrl+C` или `SIGTERM` сервер прекращает принимать новые соединения, даёт начатым запросам до 10 секунд на завершение и закрывает пул PostgreSQL.
 
 Проверка health endpoint:
 
@@ -246,9 +246,9 @@ go vet ./...
 go build ./...
 ```
 
-Тест транзакций использует отдельную PostgreSQL. У пользователя БД должно быть право создавать схемы. Тест применяет миграцию в своей схеме и удаляет её после проверки.
+Тесты с PostgreSQL проверяют миграции, транзакции и все шесть маршрутов. Они используют отдельные схемы и удаляют их после проверок. У пользователя БД должно быть право создавать схемы.
 
 ```powershell
 $env:TEST_DATABASE_URL = 'postgres://postgres:test@localhost:5432/orders_check?sslmode=disable'
-go test -v -count=1 -run TestPostgresOrderTransactions ./internal/repository/postgres
+go test -v -count=1 ./...
 ```
