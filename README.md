@@ -1,10 +1,10 @@
-# Текущий контроль № 1: backend-сервис заказов
+# Backend-сервис заказов
 
-Сервис заказов на Go для первого этапа итогового проекта. Через REST API можно создать заказ, получить заказ или список заказов, изменить статус и посмотреть историю изменений.
+Сервис заказов на Go. Через REST API можно создать заказ, получить заказ или список заказов, изменить статус и посмотреть историю изменений.
 
 ## Хранение данных
 
-Заказы хранятся в памяти приложения. После перезапуска сервера хранилище снова пустое.
+Заказы, позиции и история хранятся в PostgreSQL и сохраняются после перезапуска сервиса.
 Хранилище поддерживает параллельные запросы. Проверка перехода статуса, обновление заказа и добавление записи в историю выполняются атомарно.
 
 ## Что реализовано
@@ -21,7 +21,7 @@
 Обязательные составляющие:
 
 - слои `handler`, `service`, `repository`;
-- in-memory-хранилище;
+- PostgreSQL и миграции;
 - HTTP REST API и JSON;
 - предметные ошибки и корректные HTTP-коды;
 - структурированные логи через `log/slog`;
@@ -141,7 +141,7 @@
 ## Архитектура
 
 ```text
-HTTP request → handler → service → repository → in-memory storage
+HTTP request → handler → service → repository → PostgreSQL
 ```
 
 - `handler` читает HTTP-запрос, валидирует его формат, вызывает сервис и преобразует результат в HTTP-ответ;
@@ -155,8 +155,9 @@ HTTP request → handler → service → repository → in-memory storage
 cmd/api/main.go
 internal/order/
 internal/service/
-internal/repository/memory/
+internal/repository/postgres/
 internal/handler/
+migrations/
 docs/
 ```
 
@@ -201,12 +202,12 @@ go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/api/main.go -o docs -
 11. добавление записей в историю;
 12. хронологический порядок истории.
 
-Тесты HTTP-слоя проверяют все шесть маршрутов, формат ошибок и обработку паники. Тесты репозитория проверяют сохранение всех заказов при параллельном создании и защиту хранимых данных от изменений через возвращённые копии.
+Тесты HTTP-слоя используют хранилище в памяти и проверяют все шесть маршрутов, формат ошибок и обработку паники.
 
 ## Этапы выполнения
 
 1. Проанализировать требования и уточнить предметную модель.
-2. Реализовать in-memory-репозиторий.
+2. Реализовать репозиторий PostgreSQL и миграции.
 3. Реализовать создание, получение и список заказов.
 4. Реализовать переходы статусов и историю.
 5. Написать модульные тесты бизнес-логики.
@@ -217,17 +218,11 @@ go run github.com/swaggo/swag/cmd/swag@v1.16.6 init -g cmd/api/main.go -o docs -
 
 ## Запуск
 
-Требования: Go 1.22 или выше и Git.
-
-```bash
-go mod tidy
-go run ./cmd/api
-```
-
-По умолчанию сервер слушает `:8080`. Адрес можно изменить через переменную окружения `HTTP_ADDR`, указанную в `.env.example`. Например, в PowerShell:
+Для запуска нужны Go 1.22 или выше и PostgreSQL. Создайте пустую БД `orders`, укажите свои параметры подключения в `DATABASE_URL` по примеру из `.env.example` и примените миграцию.
 
 ```powershell
-$env:HTTP_ADDR = ':8081'
+$env:DATABASE_URL = 'postgres://postgres:test@localhost:5432/orders?sslmode=disable'
+psql $env:DATABASE_URL -v ON_ERROR_STOP=1 -f migrations/000001_create_orders.up.sql
 go run ./cmd/api
 ```
 
@@ -249,4 +244,11 @@ go test ./internal/... -coverprofile=coverage.out
 go tool cover -func=coverage.out
 go vet ./...
 go build ./...
+```
+
+Тест транзакций использует отдельную PostgreSQL. У пользователя БД должно быть право создавать схемы. Тест применяет миграцию в своей схеме и удаляет её после проверки.
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgres://postgres:test@localhost:5432/orders_check?sslmode=disable'
+go test -v -count=1 -run TestPostgresOrderTransactions ./internal/repository/postgres
 ```

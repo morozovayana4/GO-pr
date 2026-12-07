@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,8 +14,9 @@ import (
 
 	_ "example.com/order-service/docs"
 	"example.com/order-service/internal/handler"
-	"example.com/order-service/internal/repository/memory"
+	"example.com/order-service/internal/repository/postgres"
 	"example.com/order-service/internal/service"
+	_ "github.com/lib/pq"
 )
 
 // @title Orders API
@@ -23,7 +26,15 @@ import (
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	repository := memory.NewOrderRepository()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	db, err := openDB(ctx)
+	if err != nil {
+		stop()
+		logger.Error("PostgreSQL connection failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	repository := postgres.NewOrderRepository(db)
 	orderService := service.NewOrderService(repository)
 	router := handler.NewRouter(orderService, logger)
 
@@ -35,14 +46,35 @@ func main() {
 		Handler: router,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := runServer(ctx, server)
+	err = runServer(ctx, server)
 	stop()
+	err = errors.Join(err, db.Close())
 	if err != nil {
 		logger.Error("HTTP server stopped", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
 	logger.Info("HTTP server stopped")
+}
+
+func openDB(ctx context.Context) (*sql.DB, error) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return nil, errors.New("DATABASE_URL is required")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, errors.New("invalid DATABASE_URL")
+	}
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping PostgreSQL: %w", err)
+	}
+	return db, nil
 }
 
 func runServer(ctx context.Context, server *http.Server) error {
